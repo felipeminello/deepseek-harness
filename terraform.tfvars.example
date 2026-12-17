@@ -1,0 +1,19 @@
+# Copie para terraform.tfvars e ajuste. Todos os valores abaixo são os padrões.
+
+aws_region = "us-east-1"
+# aws_profile = "meu-perfil"
+
+instance_type       = "t4g.small" # 2 vCPU / 2 GB, Graviton. Mais memória: t4g.medium (4 GB)
+cpu_credits         = "unlimited"
+ubuntu_release      = "26.04"
+root_volume_size_gb = 20
+swap_size_gb        = 2
+
+node_major_version = 26
+dsh_version        = "latest" # ou "next", ou uma versão exata como "0.3.0-rc.4"
+dsh_port           = 3080
+
+# Controle de custo
+idle_shutdown_minutes = 60                  # 0 desativa
+daily_stop_schedule   = "cron(0 2 * * ? *)" # null desativa
+daily_stop_timezone   = "America/Sao_Paulo"

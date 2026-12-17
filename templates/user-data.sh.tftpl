@@ -1,0 +1,161 @@
+#!/bin/bash
+# Bootstrap da instância do DeepSeek Harness.
+# O cloud-init executa este script só no primeiro boot; a saída fica em
+# /var/log/cloud-init-output.log. Para reexecutar:
+#   sudo bash /var/lib/cloud/instance/scripts/part-001
+set -euxo pipefail
+
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+APT="apt-get -o DPkg::Lock::Timeout=600 -y -q"
+
+# --- Agente SSM (único meio de acesso; já vem na AMI da Canonical) ------------
+if ! snap list amazon-ssm-agent >/dev/null 2>&1 && ! systemctl list-unit-files | grep -q amazon-ssm-agent; then
+  snap install amazon-ssm-agent --classic
+fi
+
+# --- Swap ---------------------------------------------------------------------
+if [ "${swap_size_gb}" -gt 0 ] && [ ! -f /swapfile ]; then
+  fallocate -l "${swap_size_gb}G" /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+# --- Pacotes do sistema -------------------------------------------------------
+# bubblewrap: sandbox Linux do dsh (o Landlock do kernel é a alternativa).
+$APT update
+$APT install ca-certificates curl git jq xz-utils unzip build-essential \
+  python3 python3-venv ripgrep bubblewrap iptables
+
+# --- Node.js (binário oficial, com checksum conferido) ------------------------
+case "$(uname -m)" in
+  aarch64) NODE_ARCH=arm64 ;;
+  x86_64) NODE_ARCH=x64 ;;
+  *) echo "Arquitetura não suportada: $(uname -m)" >&2; exit 1 ;;
+esac
+NODE_DIST="https://nodejs.org/dist/latest-v${node_major_version}.x"
+WORKDIR="$(mktemp -d)"
+cd "$WORKDIR"
+curl -fsSLO "$NODE_DIST/SHASUMS256.txt"
+NODE_TARBALL="$(grep -oE "node-v[0-9.]+-linux-$NODE_ARCH\.tar\.xz" SHASUMS256.txt | head -n 1)"
+curl -fsSLO "$NODE_DIST/$NODE_TARBALL"
+grep "  $NODE_TARBALL\$" SHASUMS256.txt | sha256sum -c -
+tar -xJf "$NODE_TARBALL" -C /usr/local --strip-components=1 --no-same-owner
+cd /
+rm -rf "$WORKDIR"
+node --version
+
+# --- pnpm e DeepSeek Harness --------------------------------------------------
+npm install -g --no-fund --no-audit pnpm@latest "@deepseek-ai/dsh@${dsh_version}"
+
+# --- Usuário sem sudo que executa o dsh ---------------------------------------
+id dsh >/dev/null 2>&1 || useradd --create-home --shell /bin/bash dsh
+install -d -o dsh -g dsh -m 750 /home/dsh/workspace
+
+# --- Bloqueio do IMDS para o usuário dsh --------------------------------------
+# Comandos gerados pelo agente não devem conseguir pegar as credenciais da
+# instância. O agente SSM roda como root e não é afetado.
+cat > /etc/systemd/system/dsh-imds-block.service <<'EOF'
+[Unit]
+Description=Block instance metadata (IMDS) access for the dsh user
+Before=dsh-web.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C OUTPUT -d 169.254.169.254 -m owner --uid-owner dsh -j REJECT 2>/dev/null || iptables -I OUTPUT -d 169.254.169.254 -m owner --uid-owner dsh -j REJECT'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# --- Serviço do dsh web (somente loopback; acesso via túnel SSM) --------------
+cat > /etc/systemd/system/dsh-web.service <<'EOF'
+[Unit]
+Description=DeepSeek Harness Web UI (127.0.0.1:${dsh_port})
+Wants=network-online.target
+After=network-online.target dsh-imds-block.service
+Requires=dsh-imds-block.service
+
+[Service]
+User=dsh
+Group=dsh
+WorkingDirectory=/home/dsh/workspace
+Environment=HOME=/home/dsh
+ExecStart=/usr/local/bin/dsh --profile web --no-open --host 127.0.0.1 --port ${dsh_port}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# URL de login (com o token do processo) impressa pelo dsh web no boot atual.
+cat > /usr/local/bin/dsh-url <<'EOF'
+#!/bin/sh
+journalctl -u dsh-web -b --no-pager -o cat | grep -E 'https?://' | tail -n 3
+EOF
+chmod 755 /usr/local/bin/dsh-url
+
+# Atualiza o @deepseek-ai/dsh (versão opcional; padrão: latest) e reinicia.
+cat > /usr/local/bin/dsh-update <<'EOF'
+#!/bin/sh
+set -e
+VERSION="$1"
+[ -n "$VERSION" ] || VERSION=latest
+npm install -g --no-fund --no-audit "@deepseek-ai/dsh@$VERSION"
+systemctl restart dsh-web
+echo "dsh atualizado para $VERSION. Rode 'dsh-url' para pegar a nova URL de login."
+EOF
+chmod 755 /usr/local/bin/dsh-update
+
+# --- Desligamento por ociosidade ----------------------------------------------
+# Sem sessão SSM (túnel ou shell) por N minutos => poweroff, que para a
+# instância (instance_initiated_shutdown_behavior = stop).
+cat > /usr/local/sbin/dsh-idle-shutdown <<'EOF'
+#!/bin/sh
+IDLE_MINUTES="$1"
+STAMP=/run/dsh-idle-last-active
+now=$(date +%s)
+if pgrep -f ssm-session-worker >/dev/null || [ ! -f "$STAMP" ]; then
+  echo "$now" > "$STAMP"
+  exit 0
+fi
+idle=$(( (now - $(cat "$STAMP")) / 60 ))
+if [ "$idle" -ge "$IDLE_MINUTES" ]; then
+  logger -t dsh-idle "No SSM session for $idle min; powering off."
+  systemctl poweroff
+fi
+EOF
+chmod 755 /usr/local/sbin/dsh-idle-shutdown
+
+cat > /etc/systemd/system/dsh-idle-shutdown.service <<'EOF'
+[Unit]
+Description=Power off after ${idle_shutdown_minutes} min without SSM sessions
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dsh-idle-shutdown ${idle_shutdown_minutes}
+EOF
+
+cat > /etc/systemd/system/dsh-idle-shutdown.timer <<'EOF'
+[Unit]
+Description=Check every minute whether the instance is idle
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+
+# --- Ativação -----------------------------------------------------------------
+systemctl daemon-reload
+systemctl enable --now dsh-imds-block.service dsh-web.service
+if [ "${idle_shutdown_minutes}" -gt 0 ]; then
+  systemctl enable --now dsh-idle-shutdown.timer
+fi
+
+echo "Bootstrap do DeepSeek Harness concluído."

@@ -1,0 +1,21 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.tfplan
+tfplan
+plan.out
+
+# Variáveis locais (podem ter perfil/conta); o exemplo é versionado
+*.tfvars
+*.tfvars.json
+!terraform.tfvars.example
+
+.DS_Store
