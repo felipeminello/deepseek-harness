@@ -1,0 +1,36 @@
+// Política de acesso do tailnet para a instância do DeepSeek Harness.
+//
+// Cole em https://login.tailscale.com/admin/acls/file ANTES de rodar
+// ./scripts/dsh.sh tailscale (sem a tag:dsh definida, o login da instância falha).
+// Ela substitui a política padrão, que deixa todos os aparelhos acessarem uns aos
+// outros. Se você já tem uma política própria, junte a ela só os trechos marcados
+// com tag:dsh.
+//
+// O que ela garante:
+// - seus aparelhos acessam a Web UI da instância, e só pela porta 443 (HTTPS);
+// - a instância (tag:dsh) não consegue abrir conexão com nenhum aparelho seu,
+//   porque nenhuma regra a tem como origem. Isso importa porque o agente executa
+//   comandos gerados por LLM. Na própria instância, o usuário dsh também é
+//   bloqueado por iptables (dsh-net-block);
+// - seus aparelhos continuam se acessando entre si (autogroup:self).
+{
+	// Só administradores do tailnet podem marcar uma máquina com tag:dsh.
+	"tagOwners": {
+		"tag:dsh": ["autogroup:admin"],
+	},
+
+	"grants": [
+		// Seus aparelhos entre si (comportamento normal do Tailscale).
+		{
+			"src": ["autogroup:member"],
+			"dst": ["autogroup:self"],
+			"ip":  ["*"],
+		},
+		// Seus aparelhos -> Web UI da instância (tailscale serve na porta 443).
+		{
+			"src": ["autogroup:member"],
+			"dst": ["tag:dsh"],
+			"ip":  ["tcp:443"],
+		},
+	],
+}

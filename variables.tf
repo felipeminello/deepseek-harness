@@ -13,7 +13,7 @@ variable "aws_profile" {
 }
 
 variable "project_name" {
-  description = "Prefixo dos nomes dos recursos (IAM, SG, VPC...)."
+  description = "Prefixo dos nomes dos recursos (IAM, SG, VPC...) e nome da instância no tailnet."
   type        = string
   default     = "deepseek-harness"
 
@@ -119,7 +119,7 @@ variable "dsh_version" {
 }
 
 variable "dsh_port" {
-  description = "Porta do dsh web na instância (escuta só em 127.0.0.1; o acesso é por túnel SSM)."
+  description = "Porta do dsh web na instância (escuta só em 127.0.0.1; o acesso é pelo túnel SSM ou pelo tailscale serve)."
   type        = number
   default     = 3080
 
@@ -132,7 +132,7 @@ variable "dsh_port" {
 # --- Controle de custo --------------------------------------------------------
 
 variable "idle_shutdown_minutes" {
-  description = "Desliga a instância depois de N minutos sem nenhuma sessão SSM aberta (túnel ou shell). 0 desativa."
+  description = "Desliga a instância depois de N minutos sem nenhuma sessão SSM (túnel ou shell) nem conexão à Web UI pelo Tailscale. 0 desativa."
   type        = number
   default     = 60
 

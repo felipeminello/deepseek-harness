@@ -33,15 +33,26 @@ output "dsh_port" {
   value       = var.dsh_port
 }
 
+output "idle_shutdown_minutes" {
+  description = "Minutos sem uso até o desligamento automático (0 = desativado). Lido por scripts/dsh.sh reconfigure."
+  value       = var.idle_shutdown_minutes
+}
+
+output "tailscale_hostname" {
+  description = "Nome da instância no tailnet (https://<nome>.<seu-tailnet>.ts.net). Lido por scripts/dsh.sh reconfigure."
+  value       = local.name
+}
+
 output "next_steps" {
   description = "Como usar a instância."
   value       = <<-EOT
     O primeiro boot instala Node.js ${var.node_major_version}, pnpm e @deepseek-ai/dsh@${var.dsh_version} (~5 min).
 
-      ./scripts/dsh.sh web    # liga se preciso, abre túnel e navegador (deixe o terminal aberto)
-      ./scripts/dsh.sh stop   # desliga quando terminar
-      ./scripts/dsh.sh help   # outros comandos (status, shell, logs, boot-log, update...)
+      ./scripts/dsh.sh web        # liga se preciso, abre túnel e navegador (deixe o terminal aberto)
+      ./scripts/dsh.sh tailscale  # uma vez: conecta ao seu tailnet (acesso pelo celular)
+      ./scripts/dsh.sh stop       # desliga quando terminar
+      ./scripts/dsh.sh help       # outros comandos (status, shell, logs, boot-log, update...)
 
-    Desligamento automático: ${var.idle_shutdown_minutes > 0 ? "${var.idle_shutdown_minutes} min sem sessão SSM" : "desativado"}; parada diária: ${var.daily_stop_schedule != null ? "${var.daily_stop_schedule} (${var.daily_stop_timezone})" : "desativada"}.
+    Desligamento automático: ${var.idle_shutdown_minutes > 0 ? "${var.idle_shutdown_minutes} min sem sessão SSM nem conexão à Web UI" : "desativado"}; parada diária: ${var.daily_stop_schedule != null ? "${var.daily_stop_schedule} (${var.daily_stop_timezone})" : "desativada"}.
   EOT
 }

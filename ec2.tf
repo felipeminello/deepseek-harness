@@ -16,6 +16,10 @@ resource "aws_instance" "this" {
     dsh_port              = var.dsh_port
     swap_size_gb          = var.swap_size_gb
     idle_shutdown_minutes = var.idle_shutdown_minutes
+    tailscale_hostname    = local.name
+    # Serviços e scripts auxiliares; o mesmo arquivo é reaplicado numa instância
+    # existente por ./scripts/dsh.sh reconfigure.
+    instance_config = file("${path.module}/templates/instance-config.sh")
   })
 
   dynamic "credit_specification" {

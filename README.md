@@ -8,15 +8,20 @@ Terraform que provisiona uma instância EC2 **sob demanda** para rodar o [DeepSe
 Seu computador                                  AWS (VPC dedicada, sem portas de entrada)
 ┌──────────────────────┐   túnel SSM    ┌──────────────────────────────────────────────┐
 │ navegador            │ ─────────────► │ EC2 Ubuntu 26.04 arm64 (t4g.small)           │
-│ http://127.0.0.1:3080│ (Session Mgr)  │  └─ dsh web em 127.0.0.1:3080 (usuário dsh) ─┼─► API DeepSeek
-└──────────────────────┘                └──────────────────────────────────────────────┘
+│ http://127.0.0.1:3080│ (Session Mgr)  │  ├─ dsh web em 127.0.0.1:3080 (usuário dsh) ─┼─► API DeepSeek
+└──────────────────────┘                │  └─ tailscale serve :443 → 127.0.0.1:3080    │
+Celular, tablet ou outro computador     │        ▲                                     │
+┌──────────────────────┐  rede privada  │        │                                     │
+│ navegador + Tailscale│ ───────────────┼────────┘                                     │
+│ https://<nome>.<tailnet>.ts.net       └──────────────────────────────────────────────┘
+└──────────────────────┘   (Tailscale)
 ```
 
 - **Rede**: VPC `/24` com uma sub-rede pública e Internet Gateway. Sem NAT Gateway e sem Elastic IP.
 - **Instância**: Ubuntu 26.04 LTS (AMI oficial da Canonical), Graviton `t4g.small` (2 vCPU, 2 GB), disco gp3 de 20 GB criptografado e 2 GB de swap.
-- **Acesso**: nenhuma porta aberta. Shell e Web UI passam pelo **SSM Session Manager** (o túnel encaminha a porta 3080 para o seu `127.0.0.1`, que é como o dsh espera ser acessado).
-- **Bootstrap** (primeiro boot, ~5 min): Node.js 26 LTS (binário oficial com checksum), pnpm, `@deepseek-ai/dsh`, bubblewrap (sandbox) e o serviço systemd `dsh-web`.
-- **Controle de custo**: desliga sozinha depois de 60 min sem sessão SSM, e para todo dia às 02:00 (America/Sao_Paulo) como rede de segurança.
+- **Acesso**: nenhuma porta aberta. Shell e Web UI passam pelo **SSM Session Manager** (o túnel encaminha a porta 3080 para o seu `127.0.0.1`). Para usar do celular, a Web UI também é publicada na sua rede privada do **Tailscale**, com HTTPS, só para os seus aparelhos (veja [Pelo celular](#pelo-celular-tailscale)). O Tailscale também só faz conexões de saída.
+- **Bootstrap** (primeiro boot, ~5 min): Node.js 26 LTS (binário oficial com checksum), pnpm, `@deepseek-ai/dsh`, bubblewrap (sandbox), Tailscale (só instalado; o login é feito depois) e o serviço systemd `dsh-web`.
+- **Controle de custo**: desliga sozinha depois de 60 min sem sessão SSM nem conexão à Web UI, e para todo dia às 02:00 (America/Sao_Paulo) como rede de segurança.
 
 ## Custos
 
@@ -30,6 +35,7 @@ Preços de referência para us-east-1. Confira os valores atuais na [AWS Pricing
 | VPC, Internet Gateway, SG, IAM | grátis | — |
 | EventBridge Scheduler (1 execução/dia) | dentro do free tier | — |
 | Transferência de saída | 100 GB/mês grátis | — |
+| Tailscale (plano pessoal) | grátis | — |
 
 **Exemplo:** 40 h de uso por mês ≈ US$ 0,87 (instância + IP) + US$ 1,60 (disco) ≈ **US$ 2,47/mês**. Parada o mês inteiro: ≈ US$ 1,60. O consumo da API DeepSeek é cobrado à parte, pela DeepSeek.
 
@@ -48,6 +54,7 @@ Escolhas feitas por custo:
 - AWS CLI v2 com credenciais (perfil, SSO ou variáveis de ambiente)
 - [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) (`brew install --cask session-manager-plugin` no macOS). Confira com `session-manager-plugin --version`: em Mac Apple Silicon sem Rosetta, uma instalação antiga da versão Intel dá `bad CPU type in executable` e o AWS CLI falha sem mostrar erro. Nesse caso, remova-a antes de instalar: `sudo rm -rf /usr/local/sessionmanagerplugin /usr/local/bin/session-manager-plugin`.
 - Uma chave da [API DeepSeek](https://platform.deepseek.com/), informada depois na própria Web UI
+- Para usar do celular: uma conta no [Tailscale](https://tailscale.com/) e o app dele no celular
 
 Prefira uma conta AWS separada da de produção: o dsh executa comandos gerados por LLM.
 
@@ -83,6 +90,32 @@ Na primeira vez, já na Web UI:
 
 Se esquecer o `stop`, o desligamento automático (abaixo) para a instância depois que o túnel for fechado.
 
+### Pelo celular (Tailscale)
+
+O Tailscale cria uma rede privada entre os seus aparelhos e a instância. Com o app dele ligado, o navegador do celular abre a Web UI em `https://deepseek-harness.<seu-tailnet>.ts.net`, com HTTPS, sem túnel e sem terminal. Ninguém fora do seu tailnet alcança esse endereço.
+
+**Configuração (uma vez):**
+
+1. Crie a conta no [Tailscale](https://login.tailscale.com/) e instale o app no celular (e no Mac, se quiser usar por lá também). Entre com a mesma conta em todos.
+2. No painel do Tailscale, em **Access controls**, cole o conteúdo de [`tailscale/policy.hujson`](tailscale/policy.hujson). Ela define a `tag:dsh` e impede que a instância acesse os seus aparelhos.
+3. Em **DNS**, confirme que o MagicDNS está ligado e ative **HTTPS Certificates**. Se esquecer, o passo 5 mostra o link para ativar.
+4. **Só numa instância criada antes desta versão** (as novas já vêm com o Tailscale instalado):
+   ```sh
+   terraform apply                  # só acrescenta outputs; a instância não muda
+   ./scripts/dsh.sh start           # se estiver parada
+   ./scripts/dsh.sh reconfigure     # instala o Tailscale e aplica a configuração nova, sem reiniciar o dsh
+   ```
+5. Conecte a instância ao tailnet:
+   ```sh
+   ./scripts/dsh.sh tailscale
+   ```
+   Abra o link de login que aparecer, com a sua conta. No fim, o comando reinicia o dsh web (interrompe o que o agente estiver fazendo) e mostra a URL de login com um QR code.
+6. No celular, com o Tailscale ligado, leia o QR code com a câmera. Pronto: o login fica guardado por 30 dias, mesmo depois de desligar e religar a instância. No Safari, **Compartilhar → Adicionar à Tela de Início** dá um ícone de app.
+
+Para entrar num aparelho novo depois, use `./scripts/dsh.sh tailscale-url`.
+
+**No dia a dia:** a instância precisa estar ligada. O Tailscale não a liga, então use `./scripts/dsh.sh start` no computador ou o app do console da AWS. Depois é só abrir o endereço (ou o ícone) no celular, com o Tailscale ligado.
+
 ### Comandos do `scripts/dsh.sh`
 
 | Comando | O que faz |
@@ -95,12 +128,15 @@ Se esquecer o `stop`, o desligamento automático (abaixo) para a instância depo
 | `shell` | Shell na instância (`ssm-user`, com sudo) |
 | `logs` / `boot-log` | Logs do serviço `dsh-web` / do bootstrap |
 | `update [versão]` | Atualiza o `@deepseek-ai/dsh` (padrão `latest`) e reinicia o serviço |
+| `tailscale` | Conecta a instância ao seu tailnet e publica a Web UI nele (uma vez; reinicia o dsh) |
+| `tailscale-url` | URL de login pelo tailnet, com QR code, para entrar num aparelho novo |
+| `reconfigure` | Reaplica `templates/instance-config.sh` na instância (serviços, scripts, Tailscale) sem reinstalar nada |
 
 O script lê `instance_id`, `region` e `aws_profile` dos outputs do Terraform. A variável `AWS_PROFILE`, se definida, tem precedência.
 
 ## Desligamento automático
 
-- **Por ociosidade** (`idle_shutdown_minutes`, padrão 60): um timer na instância a desliga quando não há nenhuma sessão SSM aberta (túnel ou shell) por N minutos. **Mantenha o túnel aberto enquanto o agente estiver trabalhando**, mesmo que você não esteja olhando. Para desativar até o próximo boot: `sudo systemctl stop dsh-idle-shutdown.timer` (via `./scripts/dsh.sh shell`).
+- **Por ociosidade** (`idle_shutdown_minutes`, padrão 60): um timer na instância a desliga quando, por N minutos, não há nenhuma sessão SSM aberta (túnel ou shell) nem nenhuma conexão à Web UI pelo Tailscale. **Mantenha o túnel ou uma aba da Web UI aberta enquanto o agente estiver trabalhando**, mesmo que você não esteja olhando. No celular, bloquear a tela ou trocar de app costuma fechar a conexão depois de algum tempo: a contagem começa aí, mesmo que o agente ainda esteja trabalhando. Para desativar até o próximo boot: `sudo systemctl stop dsh-idle-shutdown.timer` (via `./scripts/dsh.sh shell`).
 - **Parada diária** (`daily_stop_schedule`, padrão `cron(0 2 * * ? *)` em `America/Sao_Paulo`): o EventBridge Scheduler chama `ec2:StopInstances`. Cobre os casos em que o túnel ficou aberto ou a instância travou.
 
 Use `0` e `null`, respectivamente, para desativar.
@@ -112,7 +148,8 @@ O próprio projeto avisa ([SAFETY.md](https://github.com/deepseek-ai/deepseek-ha
 - A instância fica numa VPC própria e o security group não tem nenhuma regra de entrada.
 - A role da instância tem só as permissões do Session Manager (nem a `AmazonSSMManagedInstanceCore`, que liberaria `ssm:GetParameter` em toda a conta).
 - O IMDS exige IMDSv2, e uma regra de iptables impede o usuário `dsh` de acessá-lo, então o agente não consegue pegar as credenciais da instância.
-- O `dsh` roda como um usuário sem sudo, e a Web UI escuta só em `127.0.0.1`.
+- O `dsh` roda como um usuário sem sudo, e a Web UI escuta só em `127.0.0.1`. O `tailscale serve` a publica só no seu tailnet (nunca na internet: o Funnel não é usado), e o `dsh` só aceita esse endereço porque recebe `--trusted-host`. Quem acessa ainda precisa da URL com token ou do cookie de login.
+- A instância entra no tailnet com a `tag:dsh`. A política em `tailscale/policy.hujson` não deixa nenhuma conexão partir dela, e uma regra de iptables impede o usuário `dsh` de acessar os endereços do Tailscale. O agente ainda consegue ver os nomes dos seus aparelhos (`tailscale status`), mas não abrir conexão com eles.
 - O disco é criptografado (chave gerenciada pela AWS).
 
 A chave da API DeepSeek fica gravada no disco da instância, na home do usuário `dsh`. Não coloque outras credenciais sensíveis lá.
@@ -121,7 +158,8 @@ A chave da API DeepSeek fica gravada no disco da instância, na home do usuário
 
 - **Outro tipo de instância** na mesma arquitetura (ex.: `t4g.small` → `t4g.medium`, se faltar memória): altere `instance_type` e rode `terraform apply`. A troca exige parar a instância, e o Terraform faz isso sozinho.
 - **Trocar de arquitetura** (ex.: `t4g` → `t3a`) ou **reinstalar do zero**: `terraform apply -replace=aws_instance.this`. **Apaga o disco.**
-- **Novas AMIs** do Ubuntu não recriam a instância (`ignore_changes = [ami, user_data]`). As atualizações de segurança chegam pelo `unattended-upgrades` do próprio Ubuntu.
+- **Novas AMIs** do Ubuntu não recriam a instância (`ignore_changes = [ami, user_data]`). As atualizações de segurança chegam pelo `unattended-upgrades` do próprio Ubuntu, e o Tailscale se atualiza sozinho (`tailscale set --auto-update`).
+- **Mudanças nos serviços** (units, scripts auxiliares, desligamento por ociosidade): ficam em `templates/instance-config.sh`. Como o user-data só roda no primeiro boot, aplique-as numa instância existente com `./scripts/dsh.sh reconfigure`. A porta e os minutos de ociosidade vêm dos outputs do Terraform: depois de mudar `dsh_port` ou `idle_shutdown_minutes`, rode `terraform apply` e então `reconfigure`. Uma porta nova só vale depois de reiniciar o dsh web, e aí é preciso rodar `./scripts/dsh.sh tailscale` de novo.
 
 ## Destruir
 
@@ -143,7 +181,9 @@ Remove tudo, inclusive o disco com os workspaces.
 | `ec2.tf` | Instância EC2 |
 | `schedule.tf` | Parada diária (EventBridge Scheduler) |
 | `outputs.tf` | Outputs usados pelo `scripts/dsh.sh` |
-| `templates/user-data.sh.tftpl` | Bootstrap da instância |
+| `templates/user-data.sh.tftpl` | Bootstrap da instância (sistema, Node.js, dsh) |
+| `templates/instance-config.sh` | Serviços e scripts da instância (dsh web, bloqueios de rede, ociosidade, Tailscale); reaplicável com `reconfigure` |
+| `tailscale/policy.hujson` | Política de acesso do tailnet, para colar no painel do Tailscale |
 | `scripts/dsh.sh` | Operação do dia a dia |
 
 O state fica local (`terraform.tfstate`, ignorado pelo git). Em `versions.tf` há um exemplo comentado de backend S3 com lock nativo, caso queira compartilhá-lo.

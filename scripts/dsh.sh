@@ -15,6 +15,12 @@ Uso: scripts/dsh.sh <comando>
                    abre o túnel e o navegador (deixe o terminal aberto)
   stop             desliga a instância (o disco EBS continua sendo cobrado)
 
+  tailscale        conecta a instância ao seu tailnet e publica a Web UI em
+                   https://<nome>.<tailnet>.ts.net (uma vez; mostra a URL de login)
+  tailscale-url    URL de login pelo tailnet, com QR code, para entrar num aparelho novo
+  reconfigure      reaplica templates/instance-config.sh (serviços, scripts e
+                   Tailscale) na instância, sem reinstalar nada nem reiniciar o dsh
+
   start            só liga a instância e espera o SSM ficar online
   status           estado atual da instância
   tunnel           só o túnel http://127.0.0.1:<porta> -> Web UI
@@ -110,6 +116,35 @@ remote() {
   aws_ ssm start-session --target "$INSTANCE_ID" \
     --document-name AWS-StartInteractiveCommand \
     --parameters "$(printf '{"command":["%s"]}' "$1")"
+}
+
+# Envia templates/instance-config.sh para a instância e o executa como
+# dsh-configure. O Session Manager não copia arquivos: o script vai comprimido,
+# em base64 e em partes pequenas, como argumento de comandos remotos. Os
+# arquivos temporários ficam em /root, fora do alcance do usuário dsh.
+# Nenhum comando passa dados pela entrada padrão do sudo: o sudo-rs do Ubuntu
+# 26.04, dentro do terminal da sessão SSM, fica esperando o fim dela. O -n faz o
+# sudo falhar em vez de pedir senha, porque a saída vai para /dev/null.
+reconfigure() {
+  local idle ts_name payload i size=1000
+  if ! idle="$(tf_output idle_shutdown_minutes 2>/dev/null)" ||
+    ! ts_name="$(tf_output tailscale_hostname 2>/dev/null)"; then
+    echo "Faltam outputs do Terraform. Rode 'terraform apply' (só atualiza os outputs) e tente de novo." >&2
+    exit 1
+  fi
+  payload="$(gzip -9 -c "$ROOT_DIR/templates/instance-config.sh" | base64 | tr -d '\n')"
+
+  printf 'Enviando templates/instance-config.sh em %d partes' $(((${#payload} + size - 1) / size))
+  remote "sudo -n install -m 600 /dev/null /root/dsh-configure.b64" >/dev/null
+  # Fatias da string, sem ler a entrada padrão: o start-session a consumiria.
+  for ((i = 0; i < ${#payload}; i += size)); do
+    remote "sudo -n sh -c 'echo ${payload:i:size} >> /root/dsh-configure.b64'" >/dev/null
+    printf '.'
+  done
+  echo
+
+  # O gzip confere a integridade: se faltar ou sobrar algo, nada é executado.
+  remote "sudo -n sh -c 'base64 -d /root/dsh-configure.b64 | gunzip > /root/dsh-configure.new && rm -f /root/dsh-configure.b64 && install -m 755 /root/dsh-configure.new /usr/local/sbin/dsh-configure && rm -f /root/dsh-configure.new && /usr/local/sbin/dsh-configure $REMOTE_PORT $idle $ts_name'"
 }
 
 port_forward() {
@@ -216,6 +251,22 @@ case "$cmd" in
     require_plugin
     require_running
     aws_ ssm start-session --target "$INSTANCE_ID"
+    ;;
+  tailscale)
+    require_plugin
+    require_running
+    echo "Conectando a instância ao Tailscale. Na primeira vez, abra o link de login que aparecer."
+    remote "sudo /usr/local/sbin/dsh-tailscale-up"
+    ;;
+  tailscale-url)
+    require_plugin
+    require_running
+    remote "sudo /usr/local/bin/dsh-tailnet-url"
+    ;;
+  reconfigure)
+    require_plugin
+    require_running
+    reconfigure
     ;;
   logs)
     require_plugin
